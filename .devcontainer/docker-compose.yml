@@ -1,0 +1,15 @@
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: .devcontainer/Dockerfile
+    volumes:
+      - ..:/workspaces/analog_sync:cached
+      - codex-home:/root/.codex
+      - pip-cache:/root/.cache/pip
+    working_dir: /workspaces/analog_sync
+    command: sleep infinity
+
+volumes:
+  codex-home:
+  pip-cache:

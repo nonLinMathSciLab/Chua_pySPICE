@@ -1,0 +1,7 @@
+PySpice
+jupyterlab
+jupytext
+matplotlib
+numpy
+plotly
+scipy

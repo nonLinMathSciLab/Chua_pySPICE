@@ -1,0 +1,15 @@
+ipykernel
+jupyterlab
+jupytext
+matplotlib
+mypy
+numpy
+pandas
+plotly
+pypdf
+PySpice
+pytest
+pytest-cov
+ruff
+scipy
+seaborn

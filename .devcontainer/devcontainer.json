@@ -1,0 +1,27 @@
+{
+  "name": "analog_sync",
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "app",
+  "workspaceFolder": "/workspaces/analog_sync",
+  "shutdownAction": "stopCompose",
+  "postCreateCommand": "python -m ipykernel install --user --name analog_sync --display-name analog_sync",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "ms-python.vscode-pylance",
+        "ms-toolsai.jupyter"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "/usr/local/bin/python",
+        "python.testing.pytestEnabled": true,
+        "python.testing.unittestEnabled": false,
+        "jupyter.jupyterServerType": "local"
+      }
+    }
+  },
+  "forwardPorts": [
+    8888
+  ]
+}
+
