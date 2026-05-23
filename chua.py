@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
-import csv
-import json
 import math
 import os
 import sys
@@ -380,56 +378,6 @@ def local_maxima_after_discard(
     return peaks
 
 
-def plot_case_overview(result: dict):
-    """Create a notebook-friendly overview figure for one simulation result."""
-
-    plt = _pyplot()
-
-    data = result["data"]
-    metrics = result["metrics"]
-    t_ms = data["time_s"] * 1e3
-    title = (
-        f"R={result['r_ohm']:.0f} ohm, C1={result['c1_nf']:.2f} nF, "
-        f"{result['label']}"
-    )
-
-    fig, axes = plt.subplots(2, 2, figsize=(11, 7))
-    ax = axes[0, 0]
-    ax.plot(t_ms, data["vc1_v"], lw=0.8, label="vC1")
-    ax.plot(t_ms, data["vc2_v"], lw=0.8, label="vC2")
-    ax.set_xlabel("time [ms]")
-    ax.set_ylabel("voltage [V]")
-    ax.legend(loc="upper right")
-    ax.grid(True, alpha=0.25)
-
-    ax = axes[0, 1]
-    ax.plot(data["vc1_v"], data["vc2_v"], lw=0.45)
-    ax.set_xlabel("vC1 [V]")
-    ax.set_ylabel("vC2 [V]")
-    ax.grid(True, alpha=0.25)
-
-    ax = axes[1, 0]
-    ax.plot(data["vc1_v"], data["il_a"] * 1e3, lw=0.45)
-    ax.set_xlabel("vC1 [V]")
-    ax.set_ylabel("iL [mA]")
-    ax.grid(True, alpha=0.25)
-
-    ax = axes[1, 1]
-    labels = ["p2p [V]", "entropy", "pos frac"]
-    values = [
-        metrics["vc1_peak_to_peak_v"],
-        metrics["spectral_entropy"],
-        metrics["vc1_positive_fraction"],
-    ]
-    ax.bar(labels, values, color=["#2f6f9f", "#b45f3c", "#4d8b57"])
-    ax.grid(True, axis="y", alpha=0.25)
-    ax.set_title("diagnostics")
-
-    fig.suptitle(title)
-    fig.tight_layout()
-    return fig
-
-
 def plot_bifurcation(sweep_rows: list[dict], parameter: str):
     """Plot local maxima of vC1 for an R or C1 sweep."""
 
@@ -453,35 +401,154 @@ def plot_bifurcation(sweep_rows: list[dict], parameter: str):
     return fig
 
 
-def plot_sweep_metrics_inline(sweep_rows: list[dict], parameter: str):
-    """Plot compact metrics for an R or C1 sweep in a notebook."""
+def plot_representative_timeseries(
+    sweep_rows: list[dict],
+    parameter: str,
+    values: list[float] | None = None,
+    max_points: int = 4000,
+):
+    """Plot vC1 and vC2 time series for representative sweep rows."""
 
     plt = _pyplot()
+
+    selected_rows = representative_rows(sweep_rows, parameter, values)
+    fig, axes = plt.subplots(len(selected_rows), 1, figsize=(10, 2.7 * len(selected_rows)), squeeze=False)
+
+    for ax, row in zip(axes.flat, selected_rows, strict=False):
+        data = post_discard_data(row, max_points=max_points)
+        ax.plot(data["time_ms"], data["vc1_v"], lw=0.8, label="vC1")
+        ax.plot(data["time_ms"], data["vc2_v"], lw=0.8, label="vC2")
+        ax.set_title(_row_title(row, parameter))
+        ax.set_xlabel("time [ms]")
+        ax.set_ylabel("voltage [V]")
+        ax.legend(loc="upper right")
+        ax.grid(True, alpha=0.25)
+
+    fig.tight_layout()
+    return fig
+
+
+def plot_representative_xy(
+    sweep_rows: list[dict],
+    parameter: str,
+    values: list[float] | None = None,
+    max_points: int = 3000,
+):
+    """Plot vC1-vC2 trajectories for representative sweep rows."""
+
+    plt = _pyplot()
+
+    selected_rows = representative_rows(sweep_rows, parameter, values)
+    cols = min(2, len(selected_rows))
+    rows = int(math.ceil(len(selected_rows) / cols))
+    fig, axes = plt.subplots(rows, cols, figsize=(5.4 * cols, 4.5 * rows), squeeze=False)
+
+    for ax, row in zip(axes.flat, selected_rows, strict=False):
+        data = post_discard_data(row, max_points=max_points)
+        ax.plot(data["vc1_v"], data["vc2_v"], lw=0.5)
+        ax.set_title(_row_title(row, parameter))
+        ax.set_xlabel("vC1 [V]")
+        ax.set_ylabel("vC2 [V]")
+        ax.grid(True, alpha=0.25)
+
+    for ax in axes.flat[len(selected_rows) :]:
+        ax.axis("off")
+
+    fig.tight_layout()
+    return fig
+
+
+def plot_representative_3d(
+    sweep_rows: list[dict],
+    parameter: str,
+    values: list[float] | None = None,
+    max_points: int = 2500,
+):
+    """Plot representative vC1-vC2-iL trajectories with Plotly."""
+
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
+
+    selected_rows = representative_rows(sweep_rows, parameter, values)
+    cols = min(2, len(selected_rows))
+    rows = int(math.ceil(len(selected_rows) / cols))
+    specs = [[{"type": "scene"} for _ in range(cols)] for _ in range(rows)]
+    titles = [_row_title(row, parameter) for row in selected_rows]
+
+    fig = make_subplots(rows=rows, cols=cols, specs=specs, subplot_titles=titles)
+    for index, row in enumerate(selected_rows):
+        data = post_discard_data(row, max_points=max_points)
+        subplot_row = index // cols + 1
+        subplot_col = index % cols + 1
+        fig.add_trace(
+            go.Scatter3d(
+                x=data["vc1_v"],
+                y=data["vc2_v"],
+                z=data["il_ma"],
+                mode="lines",
+                line={"width": 0.5},
+                showlegend=False,
+            ),
+            row=subplot_row,
+            col=subplot_col,
+        )
+
+    fig.update_layout(height=360 * rows, margin={"l": 0, "r": 0, "t": 55, "b": 0})
+    for scene_name in [name for name in fig.layout if str(name).startswith("scene")]:
+        fig.layout[scene_name].update(
+            xaxis_title="vC1 [V]",
+            yaxis_title="vC2 [V]",
+            zaxis_title="iL [mA]",
+        )
+    return fig
+
+
+def representative_rows(sweep_rows: list[dict], parameter: str, values: list[float] | None = None) -> list[dict]:
+    """Select successful rows nearest to requested parameter values."""
 
     if parameter not in {"r_ohm", "c1_nf"}:
         raise ValueError("parameter must be 'r_ohm' or 'c1_nf'")
 
     ok_rows = [row for row in sweep_rows if row.get("ok", False)]
-    x = np.array([row[parameter] for row in ok_rows], dtype=float)
-    p2p = np.array([row["metrics"]["vc1_peak_to_peak_v"] for row in ok_rows], dtype=float)
-    entropy = np.array([row["metrics"]["spectral_entropy"] for row in ok_rows], dtype=float)
+    if not ok_rows:
+        return []
 
-    fig, axes = plt.subplots(1, 2, figsize=(10, 3.8), sharex=True)
-    axes[0].plot(x, p2p, marker="o", lw=1.2)
-    axes[0].set_ylabel("vC1 peak-to-peak [V]")
-    axes[0].grid(True, alpha=0.25)
-    axes[1].plot(x, entropy, marker="o", lw=1.2, color="#b45f3c")
-    axes[1].set_ylabel("spectral entropy")
-    axes[1].grid(True, alpha=0.25)
-    xlabel = "R [ohm]" if parameter == "r_ohm" else "C1 [nF]"
-    for ax in axes:
-        ax.set_xlabel(xlabel)
-    fig.tight_layout()
-    return fig
+    if values is None:
+        indices = np.linspace(0, len(ok_rows) - 1, min(4, len(ok_rows)), dtype=int)
+        return [ok_rows[int(index)] for index in indices]
+
+    selected = []
+    used = set()
+    for value in values:
+        nearest_index, nearest_row = min(
+            enumerate(ok_rows),
+            key=lambda item: abs(float(item[1][parameter]) - float(value)),
+        )
+        if nearest_index not in used:
+            selected.append(nearest_row)
+            used.add(nearest_index)
+    return selected
+
+
+def post_discard_data(row: dict, max_points: int = 3000) -> dict[str, np.ndarray]:
+    """Return downsampled post-discard trajectory arrays from a sweep row."""
+
+    data = row["data"]
+    simulation_params = row["simulation_params"]
+    mask = data["time_s"] >= simulation_params.discard_ms * 1e-3
+    indices = np.flatnonzero(mask)
+    if len(indices) > max_points:
+        indices = indices[np.linspace(0, len(indices) - 1, max_points, dtype=int)]
+    return {
+        "time_ms": data["time_s"][indices] * 1e3,
+        "vc1_v": data["vc1_v"][indices],
+        "vc2_v": data["vc2_v"][indices],
+        "il_ma": data["il_a"][indices] * 1e3,
+    }
 
 
 def compute_metrics(data: dict[str, np.ndarray], simulation_params: SimulationParameters | None = None) -> dict[str, float]:
-    """Compute lightweight diagnostics for oscillation and sweep comparisons."""
+    """Compute lightweight amplitude diagnostics."""
 
     sp = simulation_params or SimulationParameters()
     time_s = data["time_s"]
@@ -489,7 +556,6 @@ def compute_metrics(data: dict[str, np.ndarray], simulation_params: SimulationPa
     mask = time_s >= sp.discard_ms * 1e-3
     if mask.sum() < 8:
         mask = np.ones_like(time_s, dtype=bool)
-    t = time_s[mask]
     x = vc1[mask]
     centered = x - np.mean(x)
 
@@ -497,8 +563,6 @@ def compute_metrics(data: dict[str, np.ndarray], simulation_params: SimulationPa
     peak_to_peak = float(np.ptp(x))
     rms = float(np.sqrt(np.mean(centered**2)))
     positive_fraction = float(np.mean(x > 0.0))
-    spectral_entropy = _spectral_entropy(centered)
-    dominant_frequency_hz = _dominant_frequency(t, centered)
     return {
         "samples": int(len(time_s)),
         "post_discard_samples": int(len(x)),
@@ -508,133 +572,21 @@ def compute_metrics(data: dict[str, np.ndarray], simulation_params: SimulationPa
         "vc1_rms_v": rms,
         "vc1_positive_fraction": positive_fraction,
         "vc1_zero_crossings": sign_changes,
-        "dominant_frequency_hz": dominant_frequency_hz,
-        "spectral_entropy": spectral_entropy,
-        "phase_vc1_vc2_area_estimate": _phase_area_estimate(data["vc1_v"][mask], data["vc2_v"][mask]),
     }
 
 
 def classify_observation(metrics: dict[str, float]) -> str:
-    """Assign a coarse visual-inspection label for sweep summaries."""
+    """Assign a simple amplitude label."""
 
     if metrics["vc1_peak_to_peak_v"] < 0.2:
         return "settled"
-    if 0.35 < metrics["vc1_positive_fraction"] < 0.65 and metrics["spectral_entropy"] > 0.45:
-        return "chaos-like"
-    if metrics["spectral_entropy"] > 0.25:
-        return "quasi-periodic-like"
-    return "periodic-like"
+    return "oscillating"
 
 
-def save_timeseries_csv(path: Path, data: dict[str, np.ndarray]) -> None:
-    """Save transient data to CSV."""
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(["time_s", "vc1_v", "vc2_v", "il_a"])
-        for row in zip(data["time_s"], data["vc1_v"], data["vc2_v"], data["il_a"], strict=True):
-            writer.writerow([f"{value:.12g}" for value in row])
-
-
-def save_json(path: Path, payload: dict) -> None:
-    """Save JSON with stable indentation."""
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w") as f:
-        json.dump(payload, f, indent=2, sort_keys=True)
-        f.write("\n")
-
-
-def save_run_metadata(
-    path: Path,
-    circuit_params: ChuaCircuitParameters,
-    diode_params: OpAmpDiodeParameters,
-    simulation_params: SimulationParameters,
-    metrics: dict[str, float],
-) -> None:
-    """Save parameters and metrics for a single run."""
-
-    save_json(
-        path,
-        {
-            "circuit": asdict(circuit_params),
-            "diode": asdict(diode_params),
-            "simulation": asdict(simulation_params),
-            "derived_diode": opamp_equivalent_breakpoints_and_slopes(diode_params),
-            "metrics": metrics,
-            "observation_label": classify_observation(metrics),
-        },
-    )
-
-
-def plot_standard_outputs(
-    output_dir: Path,
-    data: dict[str, np.ndarray],
-    metrics: dict[str, float],
-    diode_params: OpAmpDiodeParameters | None = None,
-    title_prefix: str = "Chua",
-) -> None:
-    """Save the standard visualizations for a Chua circuit run."""
-
-    plt = _pyplot()
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-    t_ms = data["time_s"] * 1e3
-
-    fig, ax = plt.subplots(figsize=(10, 4))
-    ax.plot(t_ms, data["vc1_v"], lw=0.8, label="vC1")
-    ax.plot(t_ms, data["vc2_v"], lw=0.8, label="vC2")
-    ax.set_title(f"{title_prefix} transient")
-    ax.set_xlabel("time [ms]")
-    ax.set_ylabel("voltage [V]")
-    ax.legend(loc="upper right")
-    ax.grid(True, alpha=0.25)
-    fig.tight_layout()
-    fig.savefig(output_dir / "timeseries_vc1_vc2.png", dpi=160)
-    plt.close(fig)
-
-    fig, ax = plt.subplots(figsize=(5.5, 5))
-    ax.plot(data["vc1_v"], data["vc2_v"], lw=0.45)
-    ax.set_title(f"{title_prefix} phase: vC1-vC2")
-    ax.set_xlabel("vC1 [V]")
-    ax.set_ylabel("vC2 [V]")
-    ax.grid(True, alpha=0.25)
-    fig.tight_layout()
-    fig.savefig(output_dir / "phase_vc1_vc2.png", dpi=180)
-    plt.close(fig)
-
-    fig, ax = plt.subplots(figsize=(5.5, 5))
-    ax.plot(data["vc1_v"], data["il_a"] * 1e3, lw=0.45)
-    ax.set_title(f"{title_prefix} phase: vC1-iL")
-    ax.set_xlabel("vC1 [V]")
-    ax.set_ylabel("iL [mA]")
-    ax.grid(True, alpha=0.25)
-    fig.tight_layout()
-    fig.savefig(output_dir / "phase_vc1_il.png", dpi=180)
-    plt.close(fig)
-
-    fig, ax = plt.subplots(figsize=(5.5, 4))
-    xs = np.linspace(-9.0, 9.0, 600)
-    ys = np.array([five_segment_current(float(x), diode_params) for x in xs]) * 1e3
-    ax.plot(xs, ys, lw=1.2)
-    ax.set_title("Chua diode v-i characteristic")
-    ax.set_xlabel("v [V]")
-    ax.set_ylabel("i [mA]")
-    ax.grid(True, alpha=0.25)
-    fig.tight_layout()
-    fig.savefig(output_dir / "chua_diode_vi.png", dpi=180)
-    plt.close(fig)
-
-    fig, ax = plt.subplots(figsize=(5.5, 4))
-    labels = ["p2p [V]", "entropy", "pos frac"]
-    values = [metrics["vc1_peak_to_peak_v"], metrics["spectral_entropy"], metrics["vc1_positive_fraction"]]
-    ax.bar(labels, values, color=["#3b6ea8", "#a85c3b", "#4f8f5b"])
-    ax.set_title(f"{title_prefix} diagnostics")
-    ax.grid(True, axis="y", alpha=0.25)
-    fig.tight_layout()
-    fig.savefig(output_dir / "diagnostics.png", dpi=160)
-    plt.close(fig)
+def _row_title(row: dict, parameter: str) -> str:
+    if parameter == "r_ohm":
+        return f"R={row['r_ohm']:.0f} ohm"
+    return f"C1={row['c1_nf']:.2f} nF"
 
 
 def plot_piecewise_circuit_diagram(
@@ -713,127 +665,6 @@ def plot_opamp_diode_diagram(
     return fig
 
 
-def plot_opamp_chua_circuit_diagram(
-    save_path: Path | None = None,
-    circuit_params: ChuaCircuitParameters | None = None,
-    diode_params: OpAmpDiodeParameters | None = None,
-):
-    """Draw Chua's circuit with the op-amp diode expanded in the same schematic."""
-
-    plt = _pyplot()
-
-    cp = circuit_params or ChuaCircuitParameters()
-    dp = diode_params or OpAmpDiodeParameters()
-    fig, ax = plt.subplots(figsize=(12.0, 6.8))
-    ax.set_xlim(0.0, 11.2)
-    ax.set_ylim(-1.75, 5.8)
-    ax.set_aspect("equal")
-    ax.axis("off")
-
-    vc1 = (3.0, 5.0)
-    vc2 = (7.0, 5.0)
-
-    ax.plot([vc1[0], vc2[0]], [vc1[1], vc2[1]], color="black", lw=1.6)
-    _draw_resistor(ax, (4.2, 5.0), (5.8, 5.0), f"R = {cp.r_ohm:.0f} ohm")
-
-    ax.plot([vc1[0], vc1[0]], [5.0, 4.35], color="black", lw=1.6)
-    _draw_capacitor(ax, (vc1[0], 4.35), (vc1[0], 2.75), f"C1 = {cp.c1_nf:g} nF")
-    _draw_ground(ax, vc1[0], 2.0)
-
-    ax.plot([vc2[0], vc2[0]], [5.0, 4.35], color="black", lw=1.6)
-    _draw_capacitor(ax, (vc2[0], 4.35), (vc2[0], 2.75), f"C2 = {cp.c2_nf:g} nF")
-    _draw_ground(ax, vc2[0], 2.0)
-
-    inductor_x = 9.3
-    ax.plot([vc2[0], inductor_x], [vc2[1], 5.0], color="black", lw=1.6)
-    _draw_inductor(ax, (inductor_x, 5.0), (inductor_x, 3.6), f"L = {cp.l_mh:g} mH")
-    _draw_resistor(ax, (inductor_x, 3.45), (inductor_x, 2.6), f"RL = {cp.inductor_series_ohm:g} ohm")
-    _draw_ground(ax, inductor_x, 1.9)
-
-    input_bus_x = 0.8
-    branch_x = 1.05
-    branch1_y = 2.25
-    branch2_y = 0.55
-    ax.plot([vc1[0], input_bus_x], [vc1[1], vc1[1]], color="black", lw=1.6)
-    ax.plot([input_bus_x, input_bus_x], [vc1[1], branch2_y], color="black", lw=1.6)
-    ax.plot([input_bus_x, branch_x], [branch1_y, branch1_y], color="black", lw=1.6)
-    ax.plot([input_bus_x, branch_x], [branch2_y, branch2_y], color="black", lw=1.6)
-    _draw_nrc(ax, branch_x, branch1_y, "A1", dp.r1_ohm, dp.r2_ohm, dp.r3_ohm)
-    _draw_nrc(ax, branch_x, branch2_y, "A2", dp.r4_ohm, dp.r5_ohm, dp.r6_ohm)
-
-    ax.text(vc1[0], 5.25, "vc1", ha="center", va="bottom", fontsize=11)
-    ax.text(vc2[0], 5.25, "vc2", ha="center", va="bottom", fontsize=11)
-    ax.text(0.45, 5.1, "Chua diode\ninput", ha="center", va="bottom", fontsize=9)
-    ax.text(
-        5.0,
-        -1.45,
-        f"op-amp saturation: +/- {dp.esat_v:g} V; two NRC branches in parallel form NR",
-        ha="center",
-        va="center",
-        fontsize=10,
-    )
-    ax.set_title("Chua circuit with expanded op-amp diode")
-    fig.tight_layout()
-    if save_path is not None:
-        save_path.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(save_path, dpi=180)
-    return fig
-
-
-def plot_sweep_outputs(output_dir: Path, rows: list[dict[str, float]]) -> None:
-    """Save sweep heatmaps and representative classification plots."""
-
-    plt = _pyplot()
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-    r_values = sorted({row["r_ohm"] for row in rows})
-    c1_values = sorted({row["c1_nf"] for row in rows})
-    entropy = np.full((len(c1_values), len(r_values)), np.nan)
-    p2p = np.full_like(entropy, np.nan)
-    for row in rows:
-        i = c1_values.index(row["c1_nf"])
-        j = r_values.index(row["r_ohm"])
-        entropy[i, j] = row["spectral_entropy"]
-        p2p[i, j] = row["vc1_peak_to_peak_v"]
-
-    for name, values, label in [
-        ("sweep_spectral_entropy.png", entropy, "spectral entropy"),
-        ("sweep_vc1_peak_to_peak.png", p2p, "vC1 peak-to-peak [V]"),
-    ]:
-        fig, ax = plt.subplots(figsize=(7.5, 4.8))
-        image = ax.imshow(values, origin="lower", aspect="auto", cmap="viridis")
-        ax.set_xticks(range(len(r_values)), [f"{v:.0f}" for v in r_values])
-        ax.set_yticks(range(len(c1_values)), [f"{v:.1f}" for v in c1_values])
-        ax.set_xlabel("R [ohm]")
-        ax.set_ylabel("C1 [nF]")
-        ax.set_title(label)
-        fig.colorbar(image, ax=ax)
-        fig.tight_layout()
-        fig.savefig(output_dir / name, dpi=170)
-        plt.close(fig)
-
-
-def write_sweep_csv(path: Path, rows: list[dict[str, float]]) -> None:
-    """Write sweep metrics to CSV."""
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fieldnames = [
-        "r_ohm",
-        "c1_nf",
-        "observation_label",
-        "vc1_peak_to_peak_v",
-        "spectral_entropy",
-        "dominant_frequency_hz",
-        "vc1_positive_fraction",
-        "phase_vc1_vc2_area_estimate",
-    ]
-    with path.open("w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        writer.writeheader()
-        for row in rows:
-            writer.writerow({key: row[key] for key in fieldnames})
-
-
 def _pyplot():
     """Import pyplot without overriding an active notebook backend."""
 
@@ -876,38 +707,6 @@ def _nrc_initial_nodes(v_input: float, feedback_ohm: float, ground_ohm: float, e
     output = math.copysign(esat_v, v_input)
     negative_input = output * ground_ohm / (feedback_ohm + ground_ohm)
     return output, negative_input
-
-
-def _spectral_entropy(x: np.ndarray) -> float:
-    if len(x) < 8 or float(np.std(x)) == 0.0:
-        return 0.0
-    window = np.hanning(len(x))
-    spectrum = np.abs(np.fft.rfft(x * window))[1:] ** 2
-    total = float(np.sum(spectrum))
-    if total <= 0.0:
-        return 0.0
-    p = spectrum / total
-    entropy = -np.sum(p * np.log(p + 1e-30))
-    return float(entropy / math.log(len(p)))
-
-
-def _dominant_frequency(t: np.ndarray, x: np.ndarray) -> float:
-    if len(t) < 8 or float(np.std(x)) == 0.0:
-        return 0.0
-    dt = float(np.median(np.diff(t)))
-    frequencies = np.fft.rfftfreq(len(x), dt)[1:]
-    spectrum = np.abs(np.fft.rfft(x * np.hanning(len(x))))[1:]
-    if len(frequencies) == 0:
-        return 0.0
-    return float(frequencies[int(np.argmax(spectrum))])
-
-
-def _phase_area_estimate(x: np.ndarray, y: np.ndarray, bins: int = 80) -> float:
-    if len(x) < 8:
-        return 0.0
-    hist, x_edges, y_edges = np.histogram2d(x, y, bins=bins)
-    occupied = np.count_nonzero(hist)
-    return float(occupied * np.diff(x_edges).mean() * np.diff(y_edges).mean())
 
 
 def _setup_schematic_axes(ax) -> None:
